@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>牽引電力系統模擬 Traction Power Sim — 直流饋電與再生制動</title>
+<style>
+:root{--bg:#0d1117;--panel:#161c26;--panel2:#1c2432;--ink:#e8edf5;--mut:#93a1b5;--acc:#b78bf7;--acc2:#3fb68b;--bad:#e5484d;--line:#2a3446}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;line-height:1.55}
+header{padding:20px 16px 8px;max-width:1180px;margin:0 auto}
+h1{font-size:1.45rem;margin:0 0 4px}
+h1 .en{color:var(--acc);font-size:1rem;font-weight:600}
+.sub{color:var(--mut);font-size:.9rem;margin:0}
+main{max-width:1180px;margin:0 auto;padding:12px 16px 24px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:330px 1fr}.wide{grid-column:1/-1}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.panel h2{font-size:1.02rem;margin:0 0 10px;color:var(--acc)}
+.ctl{margin:12px 0}
+.ctl label{display:flex;justify-content:space-between;font-size:.88rem;color:var(--mut);margin-bottom:4px}
+.ctl label b{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+select{width:100%;padding:9px;border-radius:9px;background:var(--panel2);color:var(--ink);border:1px solid var(--line);font-size:.95rem}
+.chk{display:flex;align-items:center;gap:9px;font-size:.92rem;margin:10px 0;cursor:pointer}
+.chk input{width:19px;height:19px;accent-color:var(--acc)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+button{flex:1;min-width:100px;padding:11px 10px;border:0;border-radius:10px;background:var(--acc);color:#1d0f38;font-weight:700;font-size:.95rem;cursor:pointer}
+button.ghost{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+button:active{transform:translateY(1px)}
+canvas{width:100%;height:auto;display:block;background:#0a0e14;border:1px solid var(--line);border-radius:10px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-top:12px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat .k{font-size:.76rem;color:var(--mut)}
+.stat .v{font-size:1.22rem;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .u{font-size:.76rem;color:var(--mut);font-weight:400}
+.note{font-size:.83rem;color:var(--mut)}
+.eq{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:.9rem;overflow-x:auto;white-space:nowrap}
+.legend{font-size:.82rem;color:var(--mut);margin-top:6px}
+.legend span{margin-right:14px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+footer{max-width:1180px;margin:0 auto;padding:0 16px 30px;color:var(--mut);font-size:.8rem}
+</style>
+</head>
+<body>
+<header>
+<h1>牽引電力系統模擬 <span class="en">Traction Power Sim</span></h1>
+<p class="sub">直流饋電網路即時求解：變電站（電壓源＋內阻，二極體整流不可逆流）、接觸線／回流軌電阻、列車定功率負載（I = P/V 迭代），以及再生制動回饋——無吸收負載時電壓上升至上限並觸發再生限流（chopper 截斷）。</p>
+</header>
+<main>
+<section class="panel">
+<h2>⚙️ 供電參數</h2>
+<div class="ctl"><label>標稱電壓</label>
+<select id="inVnom"><option value="750">750 V（第三軌）</option>
+<option value="1500" selected>1500 V（架空線）</option>
+<option value="3000">3000 V（幹線）</option></select></div>
+<div class="ctl"><label>變電站數量（12 km 路線） <b id="vSubs">4 座</b></label>
+<input type="range" id="inSubs" min="2" max="7" step="1" value="4"></div>
+<div class="ctl"><label>饋線迴路電阻 <b id="vR">0.030 Ω/km</b></label>
+<input type="range" id="inR" min="0.01" max="0.08" step="0.005" value="0.03"></div>
+<div class="ctl"><label>列車班距 headway <b id="vHead">240 秒</b></label>
+<input type="range" id="inHead" min="120" max="600" step="30" value="240"></div>
+<label class="chk"><input type="checkbox" id="inRegen" checked> 再生制動回饋</label>
+<label class="chk"><input type="checkbox" id="inRev"> 可逆式變電站（可回送電網）</label>
+<div class="btns">
+<button id="btnPlay">▶ 播放</button>
+<button id="btnStep" class="ghost">單步 +10s</button>
+<button id="btnReset" class="ghost">重設</button>
+</div>
+<div class="ctl"><label>模擬速度</label>
+<select id="inSpeed"><option value="1">1×</option><option value="4" selected>4×</option>
+<option value="16">16×</option><option value="60">60×</option></select></div>
+<p class="note">列車 6 節編組 180 t，站距 2 km、停站 20 秒；牽引功率由加速度與運行阻力計算（η=0.85），制動時以 η=0.75 回饋。非可逆變電站電流不可為負（整流二極體），再生能量只能被鄰近加速列車吸收，否則電壓衝至上限（1.2×標稱）後限流截斷。</p>
+<div class="eq">G·V = I（節點法），　I<sub>列車</sub> = P / V<sub>列車</sub>，　ΔV = I·R<sub>饋線</sub></div>
+</section>
+
+<section class="panel">
+<h2>⚡ 路線與電壓剖面 <span id="simClock" style="color:var(--mut);font-size:.85rem"></span></h2>
+<canvas id="cvLine" width="920" height="470"></canvas>
+<div class="legend">
+<span><i class="sw" style="background:#e5484d"></i>牽引取電</span>
+<span><i class="sw" style="background:#3fb68b"></i>再生回饋</span>
+<span><i class="sw" style="background:#8a94a6"></i>停站／惰行</span>
+<span>▭ 變電站（條長＝負載電流）</span>
+</div>
+<div class="stats">
+<div class="stat"><div class="k">列車最低電壓</div><div class="v" id="stVmin">—</div></div>
+<div class="stat"><div class="k">列車最高電壓</div><div class="v" id="stVmax">—</div></div>
+<div class="stat"><div class="k">變電站峰值電流</div><div class="v" id="stImax">—</div></div>
+<div class="stat"><div class="k">累計耗電</div><div class="v" id="stEnergy">—</div></div>
+<div class="stat"><div class="k">再生能量回收率</div><div class="v" id="stRegenPct">—</div></div>
+<div class="stat"><div class="k">饋線損耗占比</div><div class="v" id="stLossPct">—</div></div>
+</div>
+<p class="note">試試看：關閉再生回饋看耗電變化；把變電站減到 2 座看電壓塌陷；開啟可逆式變電站看回收率上升；縮短班距讓「一車制動、一車加速」自然配對吸收再生能量。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明：</strong>本網站為非營利教育用途之教學模型。饋電網路以集中參數節點法近似，列車功率、阻力與效率皆為示意參數，未含雜散電流、諧波、保護協調與實際變電站特性，不代表任何實際路線之供電設計或運轉結果，亦不構成工程建議。</p>
+</footer>
+<script>
+'use strict';
+/* ============ DC traction power solver (nodal analysis) ============ */
+function solveLinear(G,b){
+  const n=b.length;
+  const A=G.map((row,i)=>row.concat([b[i]]));
+  for(let col=0;col<n;col++){
+    let piv=col;
+    for(let r=col+1;r<n;r++)if(Math.abs(A[r][col])>Math.abs(A[piv][col]))piv=r;
+    if(Math.abs(A[piv][col])<1e-14)continue;
+    [A[col],A[piv]]=[A[piv],A[col]];
+    const d=A[col][col];
+    for(let r=0;r<n;r++){if(r===col)continue;const f=A[r][col]/d;
+      if(f!==0)for(let c=col;c<=n;c++)A[r][c]-=f*A[col][c];}
+  }
+  return A.map((row,i)=>Math.abs(row[i])<1e-14?0:row[n]/row[i]);
+}
+/* cfg: {substations:[{x(km),V,Rint,reversible}],
+         trains:[{x(km), P(W, +draw/-regen) or I(A draw)}],
+         feederR (ohm/km loop), Vmax}
+   Nodes at substation/train positions; segments between neighbours.
+   Constant-power trains iterate I=P/V (damped); regen trains are curtailed
+   when node voltage would exceed Vmax; non-reversible substations are
+   disconnected if their current would go negative (diode rectifier). */
+function solveTraction(cfg){
+  const feederR=cfg.feederR,Vmax=cfg.Vmax||Infinity;
+  const subs=cfg.substations,trains=cfg.trains;
+  const posSet=[];
+  subs.forEach(s=>posSet.push(s.x));trains.forEach(t=>posSet.push(t.x));
+  posSet.sort((a,b)=>a-b);
+  const nodes=[];
+  posSet.forEach(x=>{if(!nodes.length||Math.abs(x-nodes[nodes.length-1])>1e-9)nodes.push(x);});
+  const nodeOf=x=>nodes.findIndex(v=>Math.abs(v-x)<=1e-9);
+  const subNode=subs.map(s=>nodeOf(s.x)),trainNode=trains.map(t=>nodeOf(t.x));
+  const n=nodes.length;
+  const segR=[];for(let i=0;i<n-1;i++)segR.push(Math.max(1e-9,feederR*(nodes[i+1]-nodes[i])));
+  const connected=subs.map(()=>true);
+  const Vnom=subs.length?subs[0].V:1500;
+  let V=new Array(n).fill(Vnom);
+  let trainI=trains.map(t=>t.I!=null?t.I:t.P/Vnom);
+  const regenCap=trains.map(t=>t.P!=null&&t.P<0?Math.abs(t.P)/Vnom:Infinity);
+  const trainImax=cfg.trainImax||2600;
+  for(let iter=0;iter<80;iter++){
+    // inner active-set loop for diode substations
+    let Vnew=V;
+    for(let inner=0;inner<14;inner++){
+      const G=Array.from({length:n},()=>new Array(n).fill(0));
+      const b=new Array(n).fill(0);
+      for(let i=0;i<n;i++)G[i][i]+=1e-7; // numerical shunt to ground
+      for(let i=0;i<n-1;i++){const g=1/segR[i];
+        G[i][i]+=g;G[i+1][i+1]+=g;G[i][i+1]-=g;G[i+1][i]-=g;}
+      subs.forEach((s,si)=>{if(!connected[si])return;
+        const g=1/Math.max(s.Rint,1e-7),nd=subNode[si];
+        G[nd][nd]+=g;b[nd]+=g*s.V;});
+      trains.forEach((t,ti)=>{b[trainNode[ti]]-=trainI[ti];});
+      Vnew=solveLinear(G,b);
+      let changed=false;
+      subs.forEach((s,si)=>{if(s.reversible)return;
+        const I=(s.V-Vnew[subNode[si]])/Math.max(s.Rint,1e-7);
+        if(connected[si]&&I<-1e-6){connected[si]=false;changed=true;}
+        else if(!connected[si]&&I>1){connected[si]=true;changed=true;} // diode re-conducts
+      });
+      if(!changed)break;
+    }
+    const maxDelta=Math.max.apply(null,Vnew.map((v,i)=>Math.abs(v-V[i])).concat([0]));
+    V=Vnew;
+    // update constant-power train currents, with regen curtailment
+    let iDelta=0;
+    trains.forEach((t,ti)=>{
+      if(t.I!=null)return;
+      const vNode=V[trainNode[ti]];
+      const v=Math.max(50,vNode);
+      let target=t.P/v;
+      if(t.P<0){
+        // sticky regen current cap: only ever tightens within this solve,
+        // so a non-receptive network settles at Vmax instead of oscillating
+        if(vNode>Vmax)regenCap[ti]=Math.min(regenCap[ti],
+          Math.abs(trainI[ti])*Vmax/Math.max(vNode,1));
+        target=-Math.min(Math.abs(target),regenCap[ti]);
+      }
+      target=Math.max(-trainImax,Math.min(trainImax,target)); // current limit
+      const next=trainI[ti]+0.7*(target-trainI[ti]);
+      iDelta=Math.max(iDelta,Math.abs(next-trainI[ti]));
+      trainI[ti]=next;
+    });
+    if(maxDelta<0.02&&iDelta<0.5)break;
+  }
+  const subCurrents=subs.map((s,si)=>connected[si]
+    ?(s.V-V[subNode[si]])/Math.max(s.Rint,1e-7):0);
+  const segCurrents=segR.map((R,i)=>(V[i]-V[i+1])/R);
+  const losses=segR.reduce((sum,R,i)=>sum+segCurrents[i]*segCurrents[i]*R,0);
+  const trainVoltages=trains.map((t,ti)=>V[trainNode[ti]]);
+  const curtailed=trains.map((t,ti)=>t.P!=null&&t.P<0
+    ?Math.max(0,-t.P-Math.abs(trainI[ti]*trainVoltages[ti])):0);
+  return{nodes,nodeVoltages:V,trainVoltages,trainCurrents:trainI,
+         subCurrents,segCurrents,losses,curtailed,connected};
+}
+/* ============ Train + line simulation ============ */
+const LINE_KM=12,STATIONS=[0,2,4,6,8,10,12];
+const TRAIN={mass:180000,accel:0.9,brake:0.8,vmax:22,eta:0.85,etaRegen:0.75,
+             aux:30000,maxRegen:1800000,dwell:20,turnaround:45};
+function substationsFor(params){
+  const subs=[];
+  for(let i=0;i<params.subCount;i++){
+    const x=params.subCount===1?LINE_KM/2:i*(LINE_KM/(params.subCount-1));
+    subs.push({x,V:params.Vnom,Rint:0.02,reversible:!!params.reversible});
+  }
+  return subs;
+}
+function createSim(params){
+  const spacingKm=Math.max(1.2,params.headway*13/1000); // ~13 m/s average
+  const perDir=Math.max(2,Math.min(8,Math.round(LINE_KM/spacingKm)));
+  const trains=[];
+  for(let dir=0;dir<2;dir++)for(let i=0;i<perDir;i++){
+    const x=dir===0?(i+0.5)*(LINE_KM/perDir):LINE_KM-(i+0.5)*(LINE_KM/perDir);
+    trains.push({x,v:12,dir,dwell:0,P:0,a:0});
+  }
+  return{params,trains,time:0,energyDrawn:0,energyRegen:0,energyCurtailed:0,
+         energyLoss:0,energySub:0,lastSolve:null,peakSubCurrent:0};
+}
+function trainPower(sim,tr,a){
+  const v=tr.v;
+  const resist=2500+90*v+9*v*v; // N, Davis-like
+  const F=TRAIN.mass*a+resist;
+  const Pwheel=F*v;
+  if(Pwheel>0)return Math.min(3200000,Pwheel/TRAIN.eta)+TRAIN.aux;
+  if(sim.params.regen)return Math.max(-TRAIN.maxRegen,Pwheel*TRAIN.etaRegen)+TRAIN.aux;
+  return TRAIN.aux;
+}
+function stepSim(sim,dt){
+  const p=sim.params;
+  sim.trains.forEach(tr=>{
+    if(tr.dwell>0){tr.dwell-=dt;tr.v=0;tr.a=0;tr.P=TRAIN.aux;
+      if(tr.dwell<=0&&tr.atTerminus){tr.dir=1-tr.dir;tr.atTerminus=false;}
+      return;}
+    const dirSign=tr.dir===0?1:-1;
+    // next station ahead
+    let target=null,dist=Infinity;
+    STATIONS.forEach(s=>{const d=(s-tr.x)*dirSign;
+      if(d>0.0005&&d<dist){dist=d;target=s;}});
+    if(target===null){ // at/past terminus: turn around
+      tr.x=dirSign>0?LINE_KM:0;tr.v=0;tr.dwell=TRAIN.turnaround;tr.atTerminus=true;
+      tr.P=TRAIN.aux;return;
+    }
+    const distM=dist*1000;
+    const vAllow=Math.sqrt(2*TRAIN.brake*Math.max(0,distM-1));
+    const a=Math.max(-TRAIN.brake,Math.min(TRAIN.accel,(vAllow-tr.v)/Math.max(dt,0.05)));
+    const vOld=tr.v;
+    tr.v=Math.max(0,Math.min(TRAIN.vmax,tr.v+a*dt));
+    tr.a=Math.max(-TRAIN.brake,Math.min(TRAIN.accel,(tr.v-vOld)/Math.max(dt,0.05)));
+    const stepKm=tr.v*dt/1000;
+    if(dist<=stepKm+0.002&&tr.v<3){
+      tr.x=target;tr.v=0;
+      const atEnd=target<=0.01||target>=LINE_KM-0.01;
+      tr.dwell=atEnd?TRAIN.turnaround:TRAIN.dwell;
+      tr.atTerminus=atEnd;
+    }else{
+      tr.x+=dirSign*stepKm;
+    }
+    tr.x=Math.max(0,Math.min(LINE_KM,tr.x));
+    tr.P=trainPower(sim,tr,tr.a);
+  });
+  const sol=solveTraction({substations:substationsFor(p),
+    trains:sim.trains.map(tr=>({x:tr.x,P:tr.P})),
+    feederR:p.feederR,Vmax:p.Vnom*1.2});
+  sim.lastSolve=sol;sim.time+=dt;
+  sim.trains.forEach((tr,i)=>{
+    if(tr.P>0)sim.energyDrawn+=tr.P*dt;else sim.energyRegen+=-tr.P*dt;
+    sim.energyCurtailed+=sol.curtailed[i]*dt;
+  });
+  sim.energyLoss+=sol.losses*dt;
+  const subs=substationsFor(p);
+  sol.subCurrents.forEach((I,i)=>{
+    sim.energySub+=sol.nodeVoltages[sol.nodes.findIndex(x=>Math.abs(x-subs[i].x)<1e-9)]*I*dt;
+    sim.peakSubCurrent=Math.max(sim.peakSubCurrent,Math.abs(I));
+  });
+  return sol;
+}
+function defaultParams(){
+  return{Vnom:1500,subCount:4,feederR:0.03,headway:240,regen:true,reversible:false};
+}
+</script>
+<script>
+'use strict';
+/* ============ UI ============ */
+const $=id=>document.getElementById(id);
+const state={sim:null,playing:false,raf:0,lastTs:0};
+function ctx2d(cv){try{return cv&&cv.getContext?cv.getContext('2d'):null;}catch(e){return null;}}
+function readParams(){
+  return{Vnom:+$('inVnom').value,subCount:+$('inSubs').value,feederR:+$('inR').value,
+    headway:+$('inHead').value,regen:$('inRegen').checked,reversible:$('inRev').checked};
+}
+function syncLabels(p){
+  $('vSubs').textContent=p.subCount+' 座';
+  $('vR').textContent=p.feederR.toFixed(3)+' Ω/km';
+  $('vHead').textContent=p.headway+' 秒';
+}
+function reset(){
+  const p=readParams();syncLabels(p);
+  state.sim=createSim(p);
+  for(let i=0;i<240;i++)stepSim(state.sim,0.5); // pre-roll 120 s
+  render();
+}
+function render(){
+  const sim=state.sim,sol=sim.lastSolve,p=sim.params;
+  if(!sol)return;
+  const tv=sol.trainVoltages;
+  $('stVmin').innerHTML=Math.round(Math.min.apply(null,tv))+' <span class="u">V</span>';
+  $('stVmax').innerHTML=Math.round(Math.max.apply(null,tv))+' <span class="u">V</span>';
+  $('stImax').innerHTML=Math.round(Math.max.apply(null,sol.subCurrents.map(Math.abs)))+' <span class="u">A</span>';
+  $('stEnergy').innerHTML=(sim.energyDrawn/3.6e6).toFixed(1)+' <span class="u">kWh</span>';
+  $('stRegenPct').innerHTML=(sim.energyRegen>0
+    ?Math.max(0,100*(1-sim.energyCurtailed/sim.energyRegen)).toFixed(0):'—')+' <span class="u">%</span>';
+  $('stLossPct').innerHTML=(sim.energySub>0
+    ?(100*sim.energyLoss/Math.max(1,sim.energySub)).toFixed(1):'—')+' <span class="u">%</span>';
+  const mm=Math.floor(sim.time/60),ss=Math.floor(sim.time%60);
+  $('simClock').textContent='（模擬時間 '+mm+':'+String(ss).padStart(2,'0')+'，'+sim.trains.length+' 列車）';
+  draw();
+}
+function draw(){
+  const cv=$('cvLine'),ctx=ctx2d(cv);if(!ctx)return;
+  const sim=state.sim,sol=sim.lastSolve,p=sim.params;
+  const W=cv.width,H=cv.height,padL=56,padR=20;
+  ctx.clearRect(0,0,W,H);
+  const X=x=>padL+(x/LINE_KM)*(W-padL-padR);
+  ctx.font='12px sans-serif';
+  /* --- track diagram (top) --- */
+  const yTrack=86;
+  ctx.strokeStyle='#3a4a68';ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(X(0),yTrack);ctx.lineTo(X(LINE_KM),yTrack);ctx.stroke();
+  ctx.lineWidth=1;
+  STATIONS.forEach((s,i)=>{ctx.fillStyle='#93a1b5';
+    ctx.beginPath();ctx.arc(X(s),yTrack,4,0,7);ctx.fill();
+    ctx.fillText('站'+(i+1),X(s)-10,yTrack+22);});
+  const subs=substationsFor(p);
+  const iMax=Math.max(500,...sol.subCurrents.map(Math.abs));
+  subs.forEach((s,i)=>{
+    const x=X(s.x),I=sol.subCurrents[i];
+    ctx.fillStyle='#b78bf7';ctx.fillRect(x-9,yTrack-46,18,16);
+    ctx.fillStyle='#0d1117';ctx.fillText('變',x-6,yTrack-34);
+    const bh=Math.min(30,Math.abs(I)/iMax*30);
+    ctx.fillStyle=I<0?'#3fb68b':'#f0a832';
+    ctx.fillRect(x-9,yTrack-30-bh,18,bh);
+    ctx.fillStyle='#c7d2e2';ctx.fillText(Math.round(I)+'A',x-16,yTrack-64);
+  });
+  sim.trains.forEach(tr=>{
+    const x=X(tr.x),y=yTrack+(tr.dir===0?-16:8);
+    ctx.fillStyle=tr.P<-50000?'#3fb68b':(tr.P>200000?'#e5484d':'#8a94a6');
+    ctx.beginPath();
+    if(ctx.roundRect)ctx.roundRect(x-17,y,34,13,4);else ctx.rect(x-17,y,34,13);
+    ctx.fill();
+    ctx.fillStyle='#0d1117';
+    ctx.fillText(tr.dir===0?'▶':'◀',x-6,y+11);
+  });
+  /* --- voltage profile (bottom) --- */
+  const yTop=190,yBot=H-42;
+  const vLo=p.Vnom*0.55,vHi=p.Vnom*1.28;
+  const Y=v=>yTop+(vHi-v)/(vHi-vLo)*(yBot-yTop);
+  ctx.strokeStyle='#2a3446';ctx.strokeRect(padL,yTop,W-padL-padR,yBot-yTop);
+  [[p.Vnom,'#5b6b82','標稱 '+p.Vnom+'V'],[p.Vnom*1.2,'#e5484d','上限 '+Math.round(p.Vnom*1.2)+'V'],
+   [p.Vnom*0.8,'#f0a832','低壓警戒 '+Math.round(p.Vnom*0.8)+'V']].forEach(([v,c,label])=>{
+    ctx.strokeStyle=c;ctx.setLineDash([5,4]);ctx.beginPath();
+    ctx.moveTo(padL,Y(v));ctx.lineTo(W-padR,Y(v));ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=c;ctx.fillText(label,padL+6,Y(v)-5);});
+  ctx.beginPath();
+  sol.nodes.forEach((x,i)=>{const px=X(x),py=Y(sol.nodeVoltages[i]);
+    i===0?ctx.moveTo(px,py):ctx.lineTo(px,py);});
+  ctx.strokeStyle='#b78bf7';ctx.lineWidth=2.6;ctx.stroke();ctx.lineWidth=1;
+  sim.trains.forEach((tr,i)=>{
+    ctx.fillStyle=tr.P<-50000?'#3fb68b':'#e5484d';
+    ctx.beginPath();ctx.arc(X(tr.x),Y(sol.trainVoltages[i]),4.5,0,7);ctx.fill();});
+  ctx.fillStyle='#93a1b5';
+  ctx.fillText('電壓剖面 V(x)',padL+6,yTop+16);
+  for(let gx=0;gx<=12;gx+=2)ctx.fillText(gx+'km',X(gx)-12,H-16);
+}
+function loop(ts){
+  if(!state.playing)return;
+  const dtReal=Math.min(0.1,(ts-state.lastTs)/1000||0.016);
+  state.lastTs=ts;
+  let simDt=dtReal*(+$('inSpeed').value);
+  while(simDt>0){const step=Math.min(0.5,simDt);stepSim(state.sim,step);simDt-=step;}
+  render();
+  state.raf=requestAnimationFrame(loop);
+}
+$('btnPlay').addEventListener('click',()=>{
+  state.playing=!state.playing;
+  $('btnPlay').textContent=state.playing?'⏸ 暫停':'▶ 播放';
+  if(state.playing){state.lastTs=performance.now();state.raf=requestAnimationFrame(loop);}
+  else cancelAnimationFrame(state.raf);
+});
+$('btnStep').addEventListener('click',()=>{
+  for(let i=0;i<20;i++)stepSim(state.sim,0.5);render();});
+$('btnReset').addEventListener('click',reset);
+['inVnom','inSubs','inR','inHead'].forEach(id=>$(id).addEventListener('input',reset));
+['inRegen','inRev'].forEach(id=>$(id).addEventListener('change',()=>{
+  state.sim.params=readParams();syncLabels(state.sim.params);
+  stepSim(state.sim,0.5);render();}));
+reset();
+window.__app={solveLinear,solveTraction,substationsFor,createSim,stepSim,trainPower,
+  defaultParams,LINE_KM,STATIONS,TRAIN,state};
+</script>
+</body>
+</html>
